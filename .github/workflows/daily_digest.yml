@@ -1,0 +1,75 @@
+name: Daily Job Digest
+
+on:
+  schedule:
+    # 2:30 AM UTC = 8:00 AM IST
+    - cron: "30 2 * * *"
+  workflow_dispatch:
+    # Allows manual trigger from GitHub Actions UI
+
+jobs:
+  run-digest:
+    name: Scrape → Score → Email
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    env:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      OUTLOOK_EMAIL: ${{ secrets.OUTLOOK_EMAIL }}
+      OUTLOOK_APP_PASSWORD: ${{ secrets.OUTLOOK_APP_PASSWORD }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install Python dependencies
+        run: pip install -r requirements.txt
+
+      - name: Install Playwright + Chromium
+        run: |
+          playwright install chromium
+          playwright install-deps chromium
+
+      - name: Run daily job digest
+        id: digest
+        run: python main.py
+
+      - name: Send failure notification
+        if: failure()
+        run: |
+          python - <<'EOF'
+          import os, smtplib
+          from email.mime.text import MIMEText
+          from datetime import date
+
+          sender   = os.environ.get("OUTLOOK_EMAIL", "")
+          password = os.environ.get("OUTLOOK_APP_PASSWORD", "")
+          recipient = "parth.rawal1622@outlook.com"
+
+          if not sender or not password:
+              print("Credentials missing — cannot send failure alert")
+              exit(0)
+
+          body = (
+              f"The daily-job-digest GitHub Actions workflow FAILED on {date.today()}.\n\n"
+              "Check the run logs at:\n"
+              "https://github.com/${{ github.repository }}/actions\n\n"
+              "Possible causes: scraper blocked, Gemini API error, SMTP credentials expired."
+          )
+          msg = MIMEText(body, "plain")
+          msg["Subject"] = f"❌ Job Digest Workflow FAILED — {date.today()}"
+          msg["From"]    = sender
+          msg["To"]      = recipient
+
+          with smtplib.SMTP("smtp-mail.outlook.com", 587) as s:
+              s.ehlo(); s.starttls()
+              s.login(sender, password)
+              s.sendmail(sender, recipient, msg.as_string())
+          print("Failure notification sent")
+          EOF
